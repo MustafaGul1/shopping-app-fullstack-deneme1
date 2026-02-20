@@ -2,10 +2,48 @@ require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
-const bcrypt = require('bcryptjs');
+
+// SİLİNEN KİMLİK DOĞRULAMA PAKETLERİ (Geri geldi!)
+const bcrypt = require('bcryptjs'); // Eğer sadece 'bcrypt' kurduysan burayı const bcrypt = require('bcrypt') yapabilirsin
 const jwt = require('jsonwebtoken');
 
+// CLOUDINARY VE MULTER PAKETLERİ
+const cloudinary = require('cloudinary').v2;
+const { CloudinaryStorage } = require('multer-storage-cloudinary');
+const multer = require('multer');
+
+// CLOUDINARY AYARLARI
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET
+});
+
+// FOTOĞRAFLARI BULUTA YÜKLEYECEK OLAN MOTOR
+const storage = new CloudinaryStorage({
+  cloudinary: cloudinary,
+  params: {
+    folder: 'shopping-app-images',
+    allowed_formats: ['jpg', 'jpeg', 'png', 'webp']
+  }
+});
+const upload = multer({ storage: storage });
+
+// GÜVENLİK PAKETLERİ
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+
 const app = express();
+
+app.use(helmet()); 
+
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, 
+  max: 100, 
+  message: "Çok fazla istek attınız, lütfen daha sonra tekrar deneyin."
+});
+app.use('/api/', apiLimiter); 
+
 app.use(cors());
 app.use(express.json());
 
@@ -17,7 +55,7 @@ mongoose.connect(process.env.MONGODB_URI)
   .catch(err => console.error('❌ Bağlantı Hatası:', err));
 
 // ==========================================
-// 👤 KULLANICI (USER) ŞEMASI
+// 👤 KULLANICI ŞEMASI
 // ==========================================
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true },
@@ -83,12 +121,13 @@ const verifyToken = (req, res, next) => {
 // 📦 ÜRÜN ŞEMASI VE KORUMALI API'LER
 // ==========================================
 const itemSchema = new mongoose.Schema({
-  userId: { type: String, required: true }, // Kimin ürünü?
-  name: String,
-  price: Number,
-  category: String,
+  userId: { type: String, required: true },
+  name: { type: String, required: true },
+  price: { type: Number, required: true },
+  category: { type: String, default: "Genel" },
   quantity: { type: Number, default: 1 },
   isFavorite: { type: Boolean, default: false },
+  imageUrl: { type: String, default: "" }, 
   createdAt: { type: Date, default: Date.now }
 });
 const Item = mongoose.model('Item', itemSchema);
@@ -102,16 +141,32 @@ app.get('/api/items', verifyToken, async (req, res) => {
   }
 });
 
-app.post('/api/items', verifyToken, async (req, res) => {
+app.post('/api/items', verifyToken, upload.single('image'), async (req, res) => {
   try {
-    const { name, price, category, quantity } = req.body;
-    const newItem = await Item.create({ userId: req.user.userId, name, price, category, quantity });
+    const { name, price, category, quantity } = req.body; 
+    let imageUrl = "";
+
+    if (req.file && req.file.path) {
+      imageUrl = req.file.path;
+    }
+
+    const newItem = await Item.create({
+      userId: req.user.userId,
+      name,
+      price: parseFloat(price),
+      category,
+      quantity: quantity || 1,
+      imageUrl: imageUrl
+    });
+
     res.status(201).json(newItem);
   } catch (err) {
+    console.error("Ekleme hatası:", err);
     res.status(500).json({ error: 'Hata' });
   }
 });
 
+// SİLİNEN FAVORİYE EKLEME (PUT) İŞLEMİ GERİ GELDİ!
 app.put('/api/items/:id', verifyToken, async (req, res) => {
   try {
     const updated = await Item.findOneAndUpdate({ _id: req.params.id, userId: req.user.userId }, req.body, { new: true });
@@ -132,9 +187,6 @@ app.delete('/api/items/:id', verifyToken, async (req, res) => {
   }
 });
 
-// ==========================================
-// 🚀 SUNUCUYU BAŞLAT
-// ==========================================
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`🚀 Server çalışıyor: Port ${PORT}`);
